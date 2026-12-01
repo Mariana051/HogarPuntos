@@ -148,7 +148,7 @@
 
       <div class="space-y-3">
         <p class="text-xs text-slate-600 leading-relaxed">
-          Escribe o cambia el <strong>Código de Sala</strong> y compártelo con el otro celular para compartir puntos, tareas y perfiles. Si la nube responde, sincroniza automáticamente; si no, guarda localmente en cada dispositivo.
+          Escribe o cambia el <strong>Código de Sala</strong> y compártelo con el otro celular para compartir puntos, tareas y perfiles en tiempo real.
         </p>
 
         <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-3 space-y-2">
@@ -174,7 +174,7 @@
 
         <div id="syncErrorAlert" class="hidden bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 space-y-1">
           <p class="font-bold">Estado de nube:</p>
-          <p id="syncErrorMsg">Sin respuesta del servidor externo; funcionando en modo local en este dispositivo.</p>
+          <p id="syncErrorMsg">Revisa la conexión o las reglas de Firebase; funcionando en modo local en este dispositivo.</p>
         </div>
       </div>
 
@@ -292,6 +292,8 @@
   </div>
 
   <script>
+    const FIREBASE_DB_URL = 'https://hogarpuntos-default-rtdb.firebaseio.com';
+
     const CUTE_CHARACTERS = {
       cat: {
         name: 'Michi',
@@ -365,6 +367,15 @@
       updatedAt: Date.now()
     };
 
+    function isFirebaseConfigured() {
+      return typeof FIREBASE_DB_URL === 'string' && FIREBASE_DB_URL.startsWith('https://');
+    }
+
+    function getRoomUrl(code) {
+      const cleanBase = FIREBASE_DB_URL.replace(/\/+$/, '');
+      return `${cleanBase}/salas/${encodeURIComponent(code)}.json`;
+    }
+
     function generateRoomCode() {
       const num = Math.floor(1000 + Math.random() * 9000);
       return `HOGAR-${num}`;
@@ -391,8 +402,6 @@
       p2: { avatarType: 'preset', avatarValue: 'bunny' }
     };
     let uploadingForPlayer = 'p1';
-
-    const SYNC_ENDPOINT = 'https://kvdb.io/A2k8v9P4xL7mN3qR5tW1yZ/';
 
     function getAvatarHtml(playerObj, sizeClass = 'w-12 h-12') {
       const type = playerObj.avatarType || 'preset';
@@ -479,30 +488,30 @@
       localStorage.setItem(`hp_state_${roomCode}`, JSON.stringify(state));
       renderAll();
 
-      if (!pushToCloud) return;
+      if (!pushToCloud || !isFirebaseConfigured()) return;
 
       try {
         updateSyncBadge('syncing');
-        const res = await fetch(`${SYNC_ENDPOINT}${encodeURIComponent(roomCode)}`, {
-          method: 'POST',
+        const res = await fetch(getRoomUrl(roomCode), {
+          method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(state)
         });
         if (res.ok) {
           updateSyncBadge('online');
         } else {
-          updateSyncBadge('offline', 'La nube devolvió un estado no disponible (' + res.status + '). Tus datos siguen guardados en este dispositivo.');
+          updateSyncBadge('offline', 'Firebase respondió con estado ' + res.status + '. Revisa las reglas de lectura/escritura.');
         }
       } catch (e) {
-        updateSyncBadge('offline', 'No se alcanzó el servidor de nube desde este navegador/red. Tus cambios quedan guardados en este dispositivo.');
+        updateSyncBadge('offline', 'No se pudo conectar con Firebase desde esta red. Tus cambios quedan guardados localmente.');
       }
     }
 
     async function pullFromCloud(force = false) {
-      if (isSyncing) return;
+      if (!isFirebaseConfigured() || isSyncing) return;
       isSyncing = true;
       try {
-        const res = await fetch(`${SYNC_ENDPOINT}${encodeURIComponent(roomCode)}?nocache=${Date.now()}`);
+        const res = await fetch(`${getRoomUrl(roomCode)}?nocache=${Date.now()}`);
         if (res.ok) {
           const remoteData = await res.json();
           if (remoteData && remoteData.players) {
@@ -512,14 +521,14 @@
               lastKnownTimestamp = state.updatedAt;
               localStorage.setItem(`hp_state_${roomCode}`, JSON.stringify(state));
               renderAll();
-              if (force) showToast('Datos cargados de la sala ' + roomCode);
+              if (force) showToast('Datos sincronizados de ' + roomCode);
             }
+          } else if (force) {
+            await persistState(true);
           }
           updateSyncBadge('online');
-        } else if (res.status === 404) {
-          await persistState(true);
         } else {
-          updateSyncBadge('offline', 'Servidor externo no disponible (' + res.status + '). Usando datos locales.');
+          updateSyncBadge('offline', 'Firebase devolvió ' + res.status + '. Verifica la base de datos.');
         }
       } catch (e) {
         updateSyncBadge('offline');
@@ -559,7 +568,7 @@
       renderAll();
       await pullFromCloud(true);
 
-      setInterval(() => pullFromCloud(false), 4000);
+      setInterval(() => pullFromCloud(false), 3000);
     }
 
     function selectActivePlayer(playerId) {
